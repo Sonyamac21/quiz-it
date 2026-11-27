@@ -121,7 +121,7 @@ export function VenueShowreelPreview({ venue }: { venue: PreviewVenue }) {
     <div className="fbl fbl-stage qi-display-stage qi-display-lobby">
       <div className="lb lb-split">
         <div className="lb-join">
-          <div className="lb-kicker">JOIN TONIGHT&rsquo;S SHOW</div>
+          <div className="lb-kicker">JOIN THE QUIZ</div>
 
           <div className="lb-how">
             {(() => {
@@ -149,7 +149,7 @@ export function VenueShowreelPreview({ venue }: { venue: PreviewVenue }) {
         <div className="lb-cardstage lb-reel">
           <div className="lb-reel-heading">
             <div className="lb-reel-start">SHOW STARTS SOON</div>
-            <div className="lb-reel-title">{venue.venue_name ? `TONIGHT AT ${venue.venue_name.toUpperCase()}` : "TONIGHT'S SHOW"}</div>
+            <div className="lb-reel-title">{venue.venue_name ? `QUIZ AT ${venue.venue_name.toUpperCase()}` : "THE QUIZ"}</div>
           </div>
 
           {currentReelScene === "venue" && (() => {
@@ -173,7 +173,7 @@ export function VenueShowreelPreview({ venue }: { venue: PreviewVenue }) {
               <div className={"lb-venue-intro" + (hasMedia ? " has-media" : "")}>
                 {venue.venue_logo_url && !brokenImageUrls.has(venue.venue_logo_url) && <img className="lb-venue-intro-logo" src={getMediaUrl(venue.venue_logo_url) || undefined} alt="" onError={() => markImageBroken(venue.venue_logo_url)} />}
                 <div className="lb-venue-intro-copy">
-                  <div className="lb-venue-intro-name">{venue.venue_name || "TONIGHT'S QUIZ"}</div>
+                  <div className="lb-venue-intro-name">{venue.venue_name || "THE QUIZ"}</div>
                   {venue.schedule_text && <div className="lb-venue-intro-time">QUIZ NIGHT · {venue.schedule_text}</div>}
                   <div className="lb-venue-intro-tagline">Quiz-It · Powered by Mac Entertainment · by Sonya Mac</div>
                 </div>
@@ -191,7 +191,6 @@ export function VenueShowreelPreview({ venue }: { venue: PreviewVenue }) {
                   <div className="lb-reel-media-frame">
                     <video aria-hidden="true" className="lb-reel-media-bg" src={getMediaUrl(venue.hero_video_url) || undefined} autoPlay muted loop playsInline />
                     <video key={venue.hero_video_url} className="lb-reel-media" src={getMediaUrl(venue.hero_video_url) || undefined} autoPlay muted loop playsInline onError={() => setVideoFailed(true)} onLoadedData={() => setVideoFailed(false)} />
-                    {intro}
                   </div>
                 ) : venue.hero_image_url && !brokenImageUrls.has(venue.hero_image_url) ? (
                   <div className="lb-reel-media-frame">
@@ -205,7 +204,7 @@ export function VenueShowreelPreview({ venue }: { venue: PreviewVenue }) {
                   // render bare inset:0, filling the FULL .lb-cardstage
                   // content box instead of the smaller, centered
                   // .lb-reel-media-frame the photo/video branches use - so it
-                  // grew right over the "TONIGHT AT ..." title above it.
+                  // grew right over the "QUIZ AT ..." title above it.
                   <div className="lb-reel-media-frame">
                     <div className="lb-venue-intro-bg" />
                     {intro}
@@ -219,7 +218,7 @@ export function VenueShowreelPreview({ venue }: { venue: PreviewVenue }) {
             <div className="lb-reel-scene lb-reel-brand lb-reel-brand-offers">
               <div className="lb-reel-brand-panel">
                 {venue.venue_logo_url && !brokenImageUrls.has(venue.venue_logo_url) && <img className="lb-reel-brand-logo" src={getMediaUrl(venue.venue_logo_url) || undefined} alt="" onError={() => markImageBroken(venue.venue_logo_url)} />}
-                <div className="lb-cardkicker">TONIGHT AT {venue.venue_name?.toUpperCase() || "THE VENUE"}</div>
+                <div className="lb-cardkicker">QUIZ AT {venue.venue_name?.toUpperCase() || "THE VENUE"}</div>
                 <div className="lb-reel-brand-body">{venue.intermission_offers}</div>
               </div>
             </div>
@@ -229,7 +228,7 @@ export function VenueShowreelPreview({ venue }: { venue: PreviewVenue }) {
             <div className="lb-reel-scene lb-reel-brand lb-reel-brand-prizes">
               <div className="lb-reel-brand-panel">
                 {venue.venue_logo_url && !brokenImageUrls.has(venue.venue_logo_url) && <img className="lb-reel-brand-logo" src={getMediaUrl(venue.venue_logo_url) || undefined} alt={`${venue.venue_name} logo`} onError={() => markImageBroken(venue.venue_logo_url)} />}
-                <div className="lb-cardkicker">TONIGHT&rsquo;S PRIZES</div>
+                <div className="lb-cardkicker">QUIZ PRIZES</div>
                 <div className="lb-reel-brand-body">{venue.prize_information}</div>
               </div>
             </div>

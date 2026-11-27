@@ -1767,7 +1767,7 @@ function DisplayScreenInner() {
       <div className="lb-cardstage lb-reel">
         <div className="lb-reel-heading">
           {phase === "waiting" && <div className="lb-reel-start">SHOW STARTS SOON</div>}
-          <div className="lb-reel-title">{venueName ? `TONIGHT AT ${venueName.toUpperCase()}` : "TONIGHT'S SHOW"}</div>
+          <div className="lb-reel-title">{venueName ? `QUIZ AT ${venueName.toUpperCase()}` : "THE QUIZ"}</div>
         </div>
 
         {currentReelScene === "venue" && (() => {
@@ -1786,7 +1786,7 @@ function DisplayScreenInner() {
             <div className={"lb-venue-intro" + (hasMedia ? " has-media" : "")}>
               {venueLogoUrl && !brokenImageUrls.has(getMediaUrl(venueLogoUrl) || "") && <img className="lb-venue-intro-logo" src={getMediaUrl(venueLogoUrl) || undefined} alt="" onError={() => markImageBroken(getMediaUrl(venueLogoUrl))} />}
               <div className="lb-venue-intro-copy">
-                <div className="lb-venue-intro-name">{venueName || "TONIGHT'S QUIZ"}</div>
+                <div className="lb-venue-intro-name">{venueName || "THE QUIZ"}</div>
                 {venueScheduleText && <div className="lb-venue-intro-time">QUIZ NIGHT · {venueScheduleText}</div>}
                 <div className="lb-venue-intro-tagline">Quiz-It · Powered by Mac Entertainment · by Sonya Mac</div>
               </div>
@@ -1810,7 +1810,6 @@ function DisplayScreenInner() {
                 <div className="lb-reel-media-frame">
                   <video aria-hidden="true" className="lb-reel-media-bg" src={getMediaUrl(venueHeroVideoUrl) || undefined} autoPlay muted loop playsInline />
                   <video key={venueHeroVideoUrl} className="lb-reel-media" src={getMediaUrl(venueHeroVideoUrl) || undefined} autoPlay muted loop playsInline onError={() => setVenueHeroVideoFailed(true)} onLoadedData={() => setVenueHeroVideoFailed(false)} />
-                  {intro}
                 </div>
               ) : venueHeroImageUrl && !brokenImageUrls.has(getMediaUrl(venueHeroImageUrl) || "") ? (
                 <div className="lb-reel-media-frame">
@@ -1829,7 +1828,7 @@ function DisplayScreenInner() {
                 // so naturally leave the top clearance .lb-cardstage's
                 // padding reserves for .lb-reel-title above it. With no cap,
                 // the fallback card grew to fill that entire box edge to
-                // edge, landing right over the "TONIGHT AT ..." title.
+                // edge, landing right over the "QUIZ AT ..." title.
                 // Wrapping it in the same .lb-reel-media-frame the photo/
                 // video branches use gives it the same size cap and
                 // centering, so it sits in the same clear space they do.
@@ -1846,7 +1845,7 @@ function DisplayScreenInner() {
           <div className="lb-reel-scene lb-reel-brand lb-reel-brand-offers">
             <div className="lb-reel-brand-panel">
               {venueLogoUrl && !brokenImageUrls.has(getMediaUrl(venueLogoUrl) || "") && <img className="lb-reel-brand-logo" src={getMediaUrl(venueLogoUrl) || undefined} alt="" onError={() => markImageBroken(getMediaUrl(venueLogoUrl))} />}
-              <div className="lb-cardkicker">TONIGHT AT {venueName?.toUpperCase() || "THE VENUE"}</div>
+              <div className="lb-cardkicker">QUIZ AT {venueName?.toUpperCase() || "THE VENUE"}</div>
               <div className="lb-reel-brand-body">{intermissionOffers}</div>
             </div>
           </div>
@@ -1856,7 +1855,7 @@ function DisplayScreenInner() {
           <div className="lb-reel-scene lb-reel-brand lb-reel-brand-prizes">
             <div className="lb-reel-brand-panel">
               {venueLogoUrl && !brokenImageUrls.has(getMediaUrl(venueLogoUrl) || "") && <img className="lb-reel-brand-logo" src={getMediaUrl(venueLogoUrl) || undefined} alt={venueName ? `${venueName} logo` : "Venue logo"} onError={() => markImageBroken(getMediaUrl(venueLogoUrl))} />}
-              <div className="lb-cardkicker">TONIGHT&rsquo;S PRIZES</div>
+              <div className="lb-cardkicker">QUIZ PRIZES</div>
               <div className="lb-reel-brand-body">{venuePrizeInfo}</div>
             </div>
           </div>
@@ -1964,7 +1963,7 @@ function DisplayScreenInner() {
         <PowerCardOverlays currentAnnounce={currentAnnounce} announceVisible={announceVisible} roundCardPlays={roundCardPlays} roundNumber={roundNumber} />
         <div className="lb lb-split">
           <div className="lb-join">
-            <div className="lb-kicker">JOIN TONIGHT&rsquo;S SHOW</div>
+            <div className="lb-kicker">JOIN THE QUIZ</div>
 
             <div className="lb-how">
               {(() => {
@@ -2027,7 +2026,7 @@ function DisplayScreenInner() {
           <PowerCardOverlays currentAnnounce={currentAnnounce} announceVisible={announceVisible} roundCardPlays={roundCardPlays} roundNumber={roundNumber} />
           <div className="lb lb-split">
             <div className="lb-join">
-              <div className="lb-kicker">JOIN TONIGHT&rsquo;S SHOW</div>
+              <div className="lb-kicker">JOIN THE QUIZ</div>
 
               <div className="lb-how">
                 {(() => {
@@ -2063,7 +2062,7 @@ function DisplayScreenInner() {
             all, unlike every other lobby-style screen (pre-show waiting,
             and the plainer intermission fallback below) - a team joining
             mid-intermission had nowhere to get the PIN from. A small
-            persistent chip rather than the full "JOIN TONIGHT'S SHOW"
+            persistent chip rather than the full "JOIN THE QUIZ"
             panel, since this screen's own layout is built around a single
             centered column, not the split layout that panel expects. */}
         {sessionPin && (
@@ -2080,7 +2079,7 @@ function DisplayScreenInner() {
             <div className="qi-display-promo-stack">
               {intermissionOffers && (
                 <div className="qi-display-promo-card">
-                  <div className="qi-display-promo-label">TONIGHT&apos;S OFFERS</div>
+                  <div className="qi-display-promo-label">VENUE OFFERS</div>
                   <div className="qi-display-promo-copy">{intermissionOffers}</div>
                 </div>
               )}
@@ -2197,7 +2196,7 @@ function DisplayScreenInner() {
             {confetti.map((c, i) => (
               <div key={i} className="confetti" style={{ left: c.left, background: c.bg, animationDuration: c.dur, animationDelay: c.delay }} />
             ))}
-            <div className="wc-kicker">TONIGHT&rsquo;S WINNERS</div>
+            <div className="wc-kicker">QUIZ WINNERS</div>
             <div className="wc-crest crest">
               {winnerPhoto && !brokenImageUrls.has(winnerPhoto) ? <img src={winnerPhoto} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} onError={() => markImageBroken(winnerPhoto)} /> : (winner ? teamInitials(winner.team_name) : "?")}
               <div className="wc-crown">👑</div>
@@ -2215,7 +2214,7 @@ function DisplayScreenInner() {
     // Reveal in progress
     return (
       <div className="qi-display-final-reveal">
-        <div className="qi-display-eyebrow">TONIGHT&apos;S RESULTS</div>
+        <div className="qi-display-eyebrow">QUIZ RESULTS</div>
         <div className="qi-display-final-title">FINAL LEADERBOARD</div>
         <div ref={finalListRef} className="qi-display-final-list" role="region" aria-label="Final leaderboard results" tabIndex={0}>
           {[...revealed].reverse().map((s, i) => {

@@ -1242,6 +1242,22 @@ export function PlayerQuizScreen({ teamName, sessionPin, playerToken = "" }: Pro
       ignoreDuplicates: true,
     }).abortSignal(controller.signal);
     if (epoch !== submissionEpochRef.current) return;
+    // A database rejection (closed window, wrong handset) is not a network
+    // problem: retrying cannot succeed, so show the real reason instead.
+    if (error && (error.code === "42501" || error.code === "P0001")) {
+      setSubmitted(false);
+      setSubmissionPending(false);
+      setFailedAnswer(null);
+      submittingAnswerRef.current = false;
+      const msg = (error.message || "").toLowerCase();
+      setError(msg.includes("deadline")
+        ? "Time's up! No more answers accepted for this question."
+        : msg.includes("row-level security")
+          ? "Use the handset that joined this team to answer."
+          : "This question isn't accepting answers right now. Let the host know.");
+      platformLogger.error("player-answer-submit", "answer rejected by server", { errorCode: error.code, errorMessage: error.message, sessionPin });
+      return;
+    }
     if (error) {
       if (retryCount < 2) {
         // Quick silent retry first (covers brief connection blips)

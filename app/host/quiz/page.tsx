@@ -720,6 +720,17 @@ function QuizControllerInner() {
     return () => clearInterval(interval);
   }, [hostPhase, hotSeatStatus, hotSeatAnswerStartedAt, hotSeatAnswerDuration]);
 
+  // Handsets can only lock in answers while the session is 'active'
+  // (enforced by the check_answer_window DB trigger). Entering the live
+  // controller via "Open live quiz" or a refresh skipped Start Quiz and
+  // left the session 'waiting', so every answer was rejected.
+  async function activateWaitingSession(id: string, status: unknown) {
+    if (status !== "waiting") return;
+    const supabase = createSupabaseBrowserClient();
+    const { error } = await supabase.from("sessions").update({ status: "active" }).eq("id", id).eq("status", "waiting");
+    if (error) showToast(`Could not open this session for answers (${error.message}). Press Start Quiz on the session screen.`, "error", 8000);
+  }
+
   async function connectWithPin(p: string) {
     const supabase = createSupabaseBrowserClient();
     const { data } = await supabase.from("sessions").select("*").eq("pin", p.trim()).single();
@@ -728,6 +739,7 @@ function QuizControllerInner() {
     setShowScoreboard(!!data.show_scoreboard_on_display);
     setShowScoreboardOnHandsets(!!data.show_scoreboard);
     setSessionId(data.id); sessionIdRef.current = data.id;
+    void activateWaitingSession(data.id, data.status);
     setConnectedAt(data.created_at ? new Date(data.created_at as string).getTime() : diagnosticTimestamp());
     setSessionEventName((data.event_name as string) || null);
     setSessionQuizPlan((data.quiz_plan_name as string) || null);
@@ -752,6 +764,7 @@ function QuizControllerInner() {
     setShowScoreboard(!!data.show_scoreboard_on_display);
     setShowScoreboardOnHandsets(!!data.show_scoreboard);
     setSessionId(data.id); sessionIdRef.current = data.id;
+    void activateWaitingSession(data.id, data.status);
     setConnectedAt(data.created_at ? new Date(data.created_at as string).getTime() : diagnosticTimestamp());
     setSessionEventName((data.event_name as string) || null);
     setSessionQuizPlan((data.quiz_plan_name as string) || null);

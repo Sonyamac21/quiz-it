@@ -73,6 +73,7 @@ test('security migration executes in PostgreSQL and enforces host/handset bounda
   const db = await fixture();
   try {
     await db.exec(sql('202610130001_launch_security.sql'));
+    await db.exec(sql('202611290001_order_answers_before_reveal.sql'));
     await db.exec(`insert into auth.users values('${other}')`);
     await db.exec(`insert into quizzes(id,owner_id) values('00000000-0000-4000-8000-000000000006','${other}');
       insert into sessions(id,pin,quiz_id,owner_id,status,phase,round_number,current_question_index)
@@ -125,6 +126,23 @@ test('security migration executes in PostgreSQL and enforces host/handset bounda
       assert.equal((await as('anon',null,'blue-token','select * from answers')).rows.length,1);
       await db.exec(`update sessions set timer_started_at=now()-interval '1 minute',timer_duration=10 where pin='1234'`);
       await assert.rejects(as('anon',null,'red-token',`insert into answers(session_pin,team_name,round_number,question_index,answer_text) values('1234','Red',1,0,'Earth')`), /deadline/);
+    });
+    await t.test('the owner can replace a handset without losing its answers or score', async () => {
+      const tokenHash = "encode(extensions.digest('replacement-token','sha256'),'hex')";
+      const update = `update teams set player_token_hash=${tokenHash} where session_pin='1234' and team_name='Blue' returning id`;
+      assert.equal((await as('authenticated',other,null,update)).rows.length,0);
+      assert.equal((await as('authenticated',owner,null,update)).rows.length,1);
+      await assert.rejects(as('anon',null,'blue-token',`select player_heartbeat('1234','Blue')`), /original handset/);
+      await as('anon',null,'replacement-token',`select player_heartbeat('1234','Blue')`);
+      assert.equal((await as('anon',null,'replacement-token','select * from answers')).rows.length,1);
+      assert.equal((await as('authenticated',owner,null,`select total_points from scores where session_pin='1234' and team_name='Blue'`)).rows[0].total_points,10);
+      await as('authenticated',owner,null,`update teams set player_token_hash=encode(extensions.digest('blue-token','sha256'),'hex') where session_pin='1234' and team_name='Blue'`);
+    });
+    await t.test('a team can join without a victory song', async () => {
+      await as('anon',null,null,`select join_player_team('1234','No song',null,null,'no-song-handset-token-1234567890')`);
+      const result = await as('authenticated',owner,null,`select victory_song from teams where session_pin='1234' and team_name='No song'`);
+      assert.deepEqual(result.rows,[{ victory_song: null }]);
+      await as('authenticated',owner,null,`delete from teams where session_pin='1234' and team_name='No song'`);
     });
     await t.test('anonymous writes cannot control the session or award points', async () => {
       await assert.rejects(as('anon',null,'blue-token',`update sessions set phase='answer' where pin='1234'`), /permission denied/);

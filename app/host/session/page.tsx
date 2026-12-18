@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { HostShell, HostButton, HostInput, HostLabel, HostFrame, HostBody, HostPad, HostCrest, HostLoading, TopSpacer, Pill } from "@/components/fable/HostConsole";
@@ -32,6 +32,7 @@ export default function SessionPage() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [status, setStatus] = useState<"waiting" | "active" | "finished">("waiting");
   const [creating, setCreating] = useState(false);
+  const sessionActionPending = useRef(false);
   const [reconnectPin, setReconnectPin] = useState("");
   const [reconnectError, setReconnectError] = useState("");
   const [reconnecting, setReconnecting] = useState(false);
@@ -187,12 +188,25 @@ export default function SessionPage() {
     const plan = quizzes.find(quiz => quiz.id === selectedQuizId);
     const preflight = getQuizPreflight(plan);
     if (!preflight.ready) { setCreateError("This Quiz Plan is not ready: " + preflight.blockers.map(issue => issue.message).join(" ")); return; }
+    if (sessionActionPending.current) return;
+    sessionActionPending.current = true;
+    setCreating(true);
+    setCreateError("");
+    try {
+      await prepareSession(plan);
+    } catch {
+      setCreateError("Could not confirm session setup. Check the connection before retrying.");
+    } finally {
+      sessionActionPending.current = false;
+      setCreating(false);
+    }
+  }
+
+  async function prepareSession(plan: QuizOption | undefined) {
     if (plan?.quiz_rounds?.some(round => round.round_type === "where_in_world")) {
       const { data: ready, error } = await createSupabaseBrowserClient().rpc("country_round_ready");
       if (error || !ready) { setCreateError("Where in the World? is awaiting its database update. Please contact support before starting this quiz."); return; }
     }
-    setCreating(true);
-    setCreateError("");
     // Host-reported bug: "duplicate key value violates unique constraint
     // sessions_pin_key" surfaced raw to the host, killing session creation
     // outright. generatePin() only ever picked ONE random 4-digit pin
@@ -242,13 +256,11 @@ export default function SessionPage() {
     ]);
     if (roundsError || !quizRounds?.length) {
       setCreateError(roundsError?.message || "This quiz has no rounds. Add rounds in Quiz Builder first.");
-      setCreating(false);
       return;
     }
     const freshPreflight = getQuizPreflight({ quiz_rounds: quizRounds });
     if (!freshPreflight.ready) {
       setCreateError("This Quiz Plan is not ready: " + freshPreflight.blockers.map(issue => issue.message).join(" "));
-      setCreating(false);
       return;
     }
     const quizName = quizzes.find(quiz => quiz.id === selectedQuizId)?.name || "";
@@ -324,19 +336,24 @@ export default function SessionPage() {
       if (snapshotError || !snapshots?.length) {
         await supabase.from("sessions").delete().eq("id", data.id);
         setCreateError(snapshotError?.message || "Could not snapshot this quiz.");
-        setCreating(false);
         return;
       }
-      // These two writes touch different rows and don't depend on each
-      // other's result - firing together instead of one-after-the-other
-      // shaves a full round-trip off the critical path to "session live".
-      await Promise.all([
-        supabase.from("sessions").update({ current_session_round_id: snapshots[0].id }).eq("id", data.id),
-        preparedEvent ? supabase.from("events").update({ status: "live", updated_at: new Date().toISOString() }).eq("id", preparedEvent.id) : Promise.resolve(),
-      ]);
+      const { error: setupError } = await supabase.from("sessions")
+        .update({ current_session_round_id: snapshots[0].id }).eq("id", data.id).select("id").single();
+      if (setupError) {
+        const { error: cleanupError } = await supabase.from("sessions").delete().eq("id", data.id);
+        setCreateError(cleanupError
+          ? "Could not confirm the first round or clean up the session. Check Recent Sessions before retrying."
+          : "Could not prepare the first round. Check the connection and retry.");
+        return;
+      }
+      if (preparedEvent) {
+        const { error: eventError } = await supabase.from("events").update({ status: "live", updated_at: new Date().toISOString() }).eq("id", preparedEvent.id).select("id").single();
+        if (eventError) setCreateError("The lobby is ready. The calendar status could not be updated.");
+      }
       setPin(newPin);
       setSessionId(data.id);
-      localStorage.setItem(HOST_STORAGE_KEY, JSON.stringify({ pin: newPin, sessionId: data.id, savedAt: Date.now() }));
+      try { localStorage.setItem(HOST_STORAGE_KEY, JSON.stringify({ pin: newPin, sessionId: data.id, savedAt: Date.now() })); } catch { /* The lobby is usable without browser storage. */ }
       setTeams([]);
       setStatus("waiting");
       setVenueName(data.venue_name || "");
@@ -344,21 +361,25 @@ export default function SessionPage() {
       setSessionQuizName(quizzes.find(quiz => quiz.id === selectedQuizId)?.name || "");
     }
     if (error) setCreateError(error.message);
-    setCreating(false);
   }
 
   async function startQuiz() {
-    if (!sessionId || !pin) return;
-    const supabase = createSupabaseBrowserClient();
-    await supabase.from("sessions").update({ status: "active" }).eq("id", sessionId);
-    setStatus("active");
-    // Was window.location.href - a full page reload that re-downloads the
-    // entire JS bundle and forces the new /host/quiz page to re-fetch
-    // everything (rounds, teams, session row) from scratch even though most
-    // of that was already just fetched above. router.push keeps the SPA
-    // alive and only costs the one connectWithPin fetch quiz/page.tsx
-    // already does on mount.
-    router.push("/host/quiz?pin=" + pin);
+    if (!sessionId || !pin || sessionActionPending.current) return;
+    sessionActionPending.current = true;
+    setCreating(true);
+    setCreateError("");
+    try {
+      const { error } = await createSupabaseBrowserClient().from("sessions")
+        .update({ status: "active" }).eq("id", sessionId).in("status", ["waiting", "active"]).select("id").single();
+      if (error) throw error;
+      setStatus("active");
+      router.push("/host/quiz?pin=" + pin);
+    } catch {
+      setCreateError("Could not start the quiz. Check the connection and try Start Quiz again.");
+    } finally {
+      sessionActionPending.current = false;
+      setCreating(false);
+    }
   }
 
   async function loadRecentSessions() {
@@ -494,6 +515,7 @@ export default function SessionPage() {
         {!pin && (
           <HostFrame>
             <HostBody>
+        {createError && <div role="alert" style={{ color: "#D94FDC", marginTop: 10 }}>{createError}</div>}
               <HostPad>
                 <div className="fbh-center" style={{ minHeight: 220 }}>
                   <div className="fbh-stage-title" style={{ fontSize: 26 }}>{preparedEvent ? "Prepare Tonight’s Quiz" : "Prepare A Live Quiz"}</div>
@@ -526,7 +548,6 @@ export default function SessionPage() {
                   <HostButton variant="pri" big onClick={createSession} disabled={creating || !selectedQuizId || selectedQuizPreflight?.ready === false}>
                     {creating ? "STARTING…" : "START TONIGHT’S QUIZ"}
                   </HostButton>
-                  {createError && <div role="alert" style={{ color: "#D94FDC", marginTop: 10 }}>{createError}</div>}
                   {!quizzes.length && <a className="fbh-btn" href="/host/quizzes" style={{ marginTop: 12 }}>Build your first quiz</a>}
                 </div>
 
@@ -614,7 +635,7 @@ export default function SessionPage() {
             {/* ACTIONS */}
             <div style={{ display: "flex", gap: 12 }}>
               {status === "waiting" && (
-                <HostButton variant="pri" big onClick={startQuiz} disabled={teams.length === 0} style={{ flex: 1 }}>
+                <HostButton variant="pri" big onClick={startQuiz} disabled={creating || teams.length === 0} style={{ flex: 1 }}>
                   START QUIZ ({teams.length} TEAMS)
                 </HostButton>
               )}

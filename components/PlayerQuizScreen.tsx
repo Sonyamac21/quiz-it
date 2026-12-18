@@ -1184,53 +1184,11 @@ export function PlayerQuizScreen({ teamName, sessionPin, playerToken = "" }: Pro
     setSubmitted(true);
     setSubmissionPending(true);
     const supabase = createSupabaseBrowserClient(playerToken);
-    // AUTHORITATIVE late-answer rejection. The local `timeLeft` is derived from an
-    // interval that can lag when the tab is backgrounded or wifi drops, so on the
-    // first attempt we re-read the session's timer/phase straight from the DB and
-    // reject if the answering window has actually closed. This does not rely on the
-    // phone UI being disabled. (A DB-level RLS/trigger would be even stronger but
-    // requires a Supabase policy change, which is out of scope for this pass.)
+    // The database validates the handset, live question and deadline on insert.
+    // Send the answer immediately so slow venue Wi-Fi costs only one request.
     const controller = new AbortController();
     const requestTimeout = window.setTimeout(() => controller.abort(), 8000);
     try {
-    {
-      const { data: liveRow, error: liveError } = await supabase.from("player_sessions")
-        .select("payload")
-        .eq("pin", sessionPin).abortSignal(controller.signal).maybeSingle();
-      if (epoch !== submissionEpochRef.current) return;
-      const live = liveRow?.payload as Record<string, unknown> | undefined;
-      if (liveError || !live) throw new Error(liveError?.message || "Session unavailable");
-      if (live) {
-        const phase = live.phase as string;
-        const answering = phase === "question" || phase === "timer" || phase === "pursuit" || phase === "hot_seat";
-        const movedOn = (phase === "question" || phase === "timer" || phase === "hot_seat")
-          && typeof live.current_question_index === "number"
-          && live.current_question_index !== questionIndex;
-        const started = live.timer_started_at ? new Date(live.timer_started_at as string).getTime() : null;
-        const dur = typeof live.timer_duration === "number" ? live.timer_duration : null;
-        // 1.5s network grace, matching the existing client-side allowance.
-        const hotSeatStarted = live.hot_seat_answer_started_at ? new Date(live.hot_seat_answer_started_at as string).getTime() : null;
-        const hotSeatDuration = typeof live.hot_seat_answer_duration === "number" ? live.hot_seat_answer_duration : HOT_SEAT_ANSWER_SECONDS;
-        const expired = phase === "hot_seat"
-          ? hotSeatStarted !== null && Date.now() > hotSeatStarted + hotSeatDuration * 1000 + 1500
-          : started !== null && dur !== null && Date.now() > started + dur * 1000 + 1500;
-        const wrongHotSeatTeam = phase === "hot_seat" && live.hot_seat_team !== teamName;
-        // A question is answerable as soon as it is published. The host's
-        // timer button controls the countdown/deadline, but must not make the
-        // handset's answer button appear broken while the host is reading the
-        // question aloud. Once a timer exists, its expiry is still enforced.
-        if (!answering || movedOn || expired || wrongHotSeatTeam) {
-          setSubmitted(false);
-          setSubmissionPending(false);
-          setError("Time's up! No more answers accepted for this question.");
-          setTimeout(() => setError(""), 2500);
-          submittingAnswerRef.current = false;
-          return;
-        }
-      }
-    }
-    // Optimistically show locked-in, but verify the write actually succeeded -
-    // on flaky venue wifi the insert can silently fail while the UI still says "locked in".
     const { error } = await supabase.from("answers").upsert({
       session_pin: sessionPin,
       team_name: teamName,

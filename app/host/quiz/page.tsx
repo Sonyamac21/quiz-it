@@ -202,6 +202,8 @@ function QuizControllerInner() {
   const [unoCards, setUnoCards] = useState<UnoCard[]>([]);
   const [scores, setScores] = useState<Score[]>([]);
   const [scoringError, setScoringError] = useState<string | null>(null);
+  const [handsetLink, setHandsetLink] = useState<{ team: string; url: string } | null>(null);
+  const replacingHandset = useRef(false);
   const [scoringInProgress, setScoringInProgress] = useState(false);
   const [pointsPerQ, setPointsPerQ] = useState(DEFAULT_POINTS_PER_QUESTION);
   const [timeBonus, setTimeBonus] = useState(5);
@@ -566,7 +568,6 @@ function QuizControllerInner() {
         else await doRevealAnswer();
       } else if (currentQ?.question_type === "picture" && picSubPhase === "image_only") {
         await doRevealPictureQuestion();
-        setPicSubPhase("question_visible");
       } else {
         await doStartTimer();
       }
@@ -627,6 +628,7 @@ function QuizControllerInner() {
       }
     }
     if (typeof data.current_question_index === "number") setQIdx(data.current_question_index);
+    setPicSubPhase(data.picture_sub_phase === "question_visible" ? "question_visible" : "image_only");
     setCountryClueIndex(Number((data.current_question as CountryQuestionFields | null)?.country_clue_index) || 0);
     if (typeof data.round_number === "number") {
       setRoundNumber(data.round_number);
@@ -672,6 +674,10 @@ function QuizControllerInner() {
       && preview.sessionId === data.id
       && preview.roundId === data.current_session_round_id
       && preview.questionIndex === data.current_question_index;
+    setScoringError(restoredPhase === "answer" && !Array.isArray(data.reveal_correct_teams)
+      ? "Scoring is unconfirmed. Retry scoring before continuing." : null);
+    if (restoredPhase === "answer") scoredFastestTeamRef.current = (data.fastest_team as string) || null;
+    if (restoredPhase === "question" && data.timer_started_at) restoredPhase = "timer";
     const recoveredHostPhase = hasMatchingPreview ? "preview" : restoredPhase as HostPhase;
     hostPhaseRef.current = recoveredHostPhase;
     setHostPhase(recoveredHostPhase);
@@ -725,21 +731,22 @@ function QuizControllerInner() {
   // controller via "Open live quiz" or a refresh skipped Start Quiz and
   // left the session 'waiting', so every answer was rejected.
   async function activateWaitingSession(id: string, status: unknown) {
-    if (status !== "waiting") return;
+    if (status !== "waiting") return true;
     const supabase = createSupabaseBrowserClient();
-    const { error } = await supabase.from("sessions").update({ status: "active" }).eq("id", id).eq("status", "waiting");
-    if (error) showToast(`Could not open this session for answers (${error.message}). Press Start Quiz on the session screen.`, "error", 8000);
+    const { error } = await supabase.from("sessions").update({ status: "active" }).eq("id", id).in("status", ["waiting", "active"]).select("id").single();
+    if (error) showToast("Could not open this session for answers. Reconnect or press Start Quiz on the session screen.", "error", 8000);
+    return !error;
   }
 
   async function connectWithPin(p: string) {
     const supabase = createSupabaseBrowserClient();
     const { data } = await supabase.from("sessions").select("*").eq("pin", p.trim()).single();
     if (!data) return;
+    if (!await activateWaitingSession(data.id, data.status)) return;
     setSessionPin(p.trim());
     setShowScoreboard(!!data.show_scoreboard_on_display);
     setShowScoreboardOnHandsets(!!data.show_scoreboard);
     setSessionId(data.id); sessionIdRef.current = data.id;
-    void activateWaitingSession(data.id, data.status);
     setConnectedAt(data.created_at ? new Date(data.created_at as string).getTime() : diagnosticTimestamp());
     setSessionEventName((data.event_name as string) || null);
     setSessionQuizPlan((data.quiz_plan_name as string) || null);
@@ -760,11 +767,11 @@ function QuizControllerInner() {
     const supabase = createSupabaseBrowserClient();
     const { data } = await supabase.from("sessions").select("*").eq("pin", pinInput.trim()).single();
     if (!data) { showToast("Session not found!", "error"); return; }
+    if (!await activateWaitingSession(data.id, data.status)) return;
     setSessionPin(pinInput.trim());
     setShowScoreboard(!!data.show_scoreboard_on_display);
     setShowScoreboardOnHandsets(!!data.show_scoreboard);
     setSessionId(data.id); sessionIdRef.current = data.id;
-    void activateWaitingSession(data.id, data.status);
     setConnectedAt(data.created_at ? new Date(data.created_at as string).getTime() : diagnosticTimestamp());
     setSessionEventName((data.event_name as string) || null);
     setSessionQuizPlan((data.quiz_plan_name as string) || null);
@@ -795,6 +802,28 @@ function QuizControllerInner() {
   // has to be cascaded to all four tables in one go, or the team would
   // silently lose its score/answer history/power-card history the moment
   // any of those tables next got read back keyed on the old name.
+  async function replaceHandset(team: Team) {
+    if (!sessionPin || replacingHandset.current) return;
+    replacingHandset.current = true;
+    try {
+      if (!await confirmDialog(`Replace the answering handset for ${team.team_name}? The old phone will stop being able to play.`)) return;
+      const response = await fetch("/api/player-token", { method: "POST", cache: "no-store" });
+      if (!response.ok) throw new Error("Token unavailable");
+      const { token, tokenHash } = await response.json();
+      const { data, error } = await createSupabaseBrowserClient().from("teams")
+        .update({ player_token_hash: tokenHash }).eq("id", team.id).eq("session_pin", sessionPin)
+        .select("id").single();
+      if (error || !data) throw new Error("Team update unconfirmed");
+      const url = new URL("/join", location.origin);
+      url.hash = new URLSearchParams({ handset: token, pin: sessionPin, team: team.team_name }).toString();
+      setHandsetLink({ team: team.team_name, url: url.toString() });
+    } catch {
+      showToast("Could not confirm the handset replacement. Check the connection and try again.", "error", 8000);
+    } finally {
+      replacingHandset.current = false;
+    }
+  }
+
   async function renameTeam(oldName: string) {
     if (!sessionPin) return;
     // The team's own handset (components/PlayerQuizScreen.tsx) is handed
@@ -922,9 +951,8 @@ function QuizControllerInner() {
     return sharedIsAnswerCorrect(ans, q);
   }
 
-  async function autoScore(teamList: Team[], q: Question, currentAnswers: Answer[]) {
+  async function autoScore(teamList: Team[], q: Question, currentAnswers: Answer[], scoringCards: UnoCard[]) {
     if (!sessionPin) return;
-    setScoringError(null);
     lastDeltasRef.current = {};
     const supabase = createSupabaseBrowserClient();
     const failedTeams: string[] = [];
@@ -933,7 +961,7 @@ function QuizControllerInner() {
     // the primary scope so a team that taps Boost on the Round 1 waiting
     // screen (just before the host starts the round) still receives it. The
     // timestamp fallback keeps older rows without round_number compatible.
-    const hasBoost = (teamName: string) => unoCards.some(c => sameTeam(c.team_name, teamName) && c.card_type === "x2" && (c.round_number === roundNumber || (c.round_number == null && new Date(c.played_at).getTime() >= roundStartedRef.current)));
+    const hasBoost = (teamName: string) => scoringCards.some(c => sameTeam(c.team_name, teamName) && c.card_type === "x2" && (c.round_number === roundNumber || (c.round_number == null && new Date(c.played_at).getTime() >= roundStartedRef.current)));
     // If a network retry ever creates more than one answer row for the same
     // team+question, always treat the most recently submitted one as authoritative -
     // picking whichever row happened to come first in array order could silently
@@ -1086,29 +1114,54 @@ function QuizControllerInner() {
       const message = `Score NOT saved for ${failedTeams.join(", ")}. Retry scoring before continuing.`;
       setScoringError(message);
       showToast(message, "error", 10000);
-      return;
+      return false;
     }
     if (scoreboardSyncFailed) {
       const message = "Scores were saved, but the display and handsets may show old totals. Retry scoreboard sync before continuing.";
       setScoringError(message);
       showToast(message, "warning", 10000);
+      return false;
     }
+    return true;
   }
 
   async function retryAutomaticScoring() {
-    if (!currentQ || !sessionPin) return;
+    if (!currentQ || !sessionId || !sessionPin || hostPhaseRef.current !== "answer") return;
     if (scoringInProgressRef.current) return;
+    await confirmQuestionScores(currentQ);
+  }
+
+  async function confirmQuestionScores(question: Question) {
     scoringInProgressRef.current = true;
     setScoringInProgress(true);
-    const { data, error } = await scopedAnswersQuery(sessionPin, qIdx);
-    if (error) {
-      showToast("Could not reload answers. Check the connection and retry.", "error", 7000);
-      scoringInProgressRef.current = false;
-      setScoringInProgress(false);
-      return;
-    }
     try {
-      await autoScore(teams, currentQ, data ?? answers);
+      const supabase = createSupabaseBrowserClient();
+      const [answerResult, teamResult, cardResult] = await Promise.all([
+        scopedAnswersQuery(sessionPin, qIdx),
+        supabase.from("teams").select("id,team_name,victory_song,session_pin").eq("session_pin", sessionPin),
+        supabase.from("uno_cards").select("id,team_name,card_type,played_at,round_number").eq("session_pin", sessionPin),
+      ]);
+      if (answerResult.error || teamResult.error || cardResult.error) {
+        setScoringError("Could not confirm answers, teams or cards. Retry scoring before continuing.");
+        return;
+      }
+      const freshAnswers = answerResult.data;
+      const freshTeams = teamResult.data;
+      setAnswers(freshAnswers);
+      if (!await autoScore(freshTeams, question, freshAnswers, cardResult.data)) return;
+      const correctTeamNames = question.question_type === "multi_tap" ? [] : freshAnswers
+        .filter(answer => isAnswerCorrect(answer, question)).map(answer => answer.team_name);
+      const winner = freshTeams.find(team => team.team_name === scoredFastestTeamRef.current);
+      const { error } = await supabase.from("sessions").update({
+        reveal_correct_teams: correctTeamNames,
+        fastest_team: winner?.team_name ?? null,
+        fastest_song: winner?.victory_song ?? null,
+        fastest_points: winner ? lastDeltasRef.current[winner.team_name] ?? 0 : 0,
+      }).eq("id", sessionId).eq("phase", "answer").eq("round_number", roundNumber)
+        .eq("current_question_index", qIdx).select("id").single();
+      setScoringError(error ? "Score totals were saved, but the reveal was not confirmed. Retry scoring." : null);
+    } catch {
+      setScoringError("Scoring is unconfirmed. Check the connection and retry scoring.");
     } finally {
       scoringInProgressRef.current = false;
       setScoringInProgress(false);
@@ -1653,6 +1706,40 @@ function QuizControllerInner() {
       const { data, error } = await createSupabaseBrowserClient().rpc("country_round_ready");
       if (error || !data) { showToast("The country round database update is not installed yet.", "error", 7000); return; }
     }
+    const roundStartedAt = Date.now();
+    // Not played here - app/host/display/page.tsx already plays round-start.mp3
+    // for the room off the same "intro" status change. Playing it again here
+    // meant the host's own laptop speakers doubled up with the venue TV/
+    // speakers on every single round start.
+    const supabase = createSupabaseBrowserClient();
+    // round_started_at is persisted here (not just kept in roundStartedRef,
+    // a plain useRef) so a host browser refresh mid-round can restore it -
+    // see restoreSessionState below. Without this, a refresh reset the ref
+    // back to 0, which made every answer-scoping query below effectively
+    // unfiltered (submitted_at >= epoch matches everything), letting a
+    // leftover answer from an earlier round - with the same question index,
+    // since indexes restart at 0 each round - get pulled into the current
+    // round's scoring.
+    const { error } = await supabase.from("sessions").update({
+      phase: "round_start",
+      round_name: selectedRound.name,
+      round_number: roundNumber,
+      round_started_at: new Date(roundStartedAt).toISOString(),
+      fastest_team: null,
+      fastest_song: null,
+      hide_leaderboard: selectedRound.hide_leaderboard ?? false,
+      allow_power_cards: selectedRound.round_type === COUNTRY_ROUND ? false : selectedRound.allow_power_cards ?? true,
+      hot_seat_status: "idle",
+      hot_seat_team: null,
+      hot_seat_locked_teams: [],
+      hot_seat_answer_started_at: null,
+      ...(selectedRound.hide_leaderboard ? { show_scoreboard: false } : {}),
+    }).eq("id", sessionId).eq("status", "active").select("id").single();
+    if (error) {
+      showToast("The round did not start. Check the connection and retry.", "error", 7000);
+      return;
+    }
+    roundStartedRef.current = roundStartedAt;
     clearHostPreviewRecovery(window.sessionStorage);
     stopVictorySong();
     stopTickAudio();
@@ -1667,36 +1754,6 @@ function QuizControllerInner() {
     setTimeLeft(getTimerForQuestion(selectedRound.questions[0], timerDuration));
     hostPhaseRef.current = "round_start";
     setHostPhase("round_start");
-    const roundStartedAt = Date.now();
-    roundStartedRef.current = roundStartedAt;
-    // Not played here - app/host/display/page.tsx already plays round-start.mp3
-    // for the room off the same "intro" status change. Playing it again here
-    // meant the host's own laptop speakers doubled up with the venue TV/
-    // speakers on every single round start.
-    const supabase = createSupabaseBrowserClient();
-    // round_started_at is persisted here (not just kept in roundStartedRef,
-    // a plain useRef) so a host browser refresh mid-round can restore it -
-    // see restoreSessionState below. Without this, a refresh reset the ref
-    // back to 0, which made every answer-scoping query below effectively
-    // unfiltered (submitted_at >= epoch matches everything), letting a
-    // leftover answer from an earlier round - with the same question index,
-    // since indexes restart at 0 each round - get pulled into the current
-    // round's scoring.
-    await supabase.from("sessions").update({
-      phase: "round_start",
-      round_name: selectedRound.name,
-      round_number: roundNumber,
-      round_started_at: new Date(roundStartedAt).toISOString(),
-      fastest_team: null,
-      fastest_song: null,
-      hide_leaderboard: selectedRound.hide_leaderboard ?? false,
-      allow_power_cards: selectedRound.round_type === COUNTRY_ROUND ? false : selectedRound.allow_power_cards ?? true,
-      hot_seat_status: "idle",
-      hot_seat_team: null,
-      hot_seat_locked_teams: [],
-      hot_seat_answer_started_at: null,
-      ...(selectedRound.hide_leaderboard ? { show_scoreboard: false } : {}),
-    }).eq("id", sessionId);
     // Reset round_points for the new round - previously this only happened if the
     // host remembered to click "Reset Round Points" manually, so the leaderboard's
     // "Rd: +X" figure could carry over and keep accumulating across the whole game
@@ -1715,6 +1772,15 @@ function QuizControllerInner() {
 
   async function doPreviewQuestion(idx: number) {
     if (!selectedRound || !sessionId) return;
+    // Display screen stays on holding/waiting visually on the host side, but we
+    // push phase: "waiting" to Supabase so player handsets reset off the
+    // celebration screen back to the Quiz-It idle/logo screen during preview.
+    const supabase = createSupabaseBrowserClient();
+    const { error: prevErr } = await supabase.from("sessions").update({ phase: "waiting", current_question_index: idx, timer_started_at: null, fastest_team: null, fastest_song: null, spin_offered: false, spin_nonce: null, spin_target_idx: null, spin_choice: null, hot_seat_status: "idle", hot_seat_team: null, hot_seat_locked_teams: [], hot_seat_answer_started_at: null, blocked_teams: [], scrambled_teams: [] }).eq("id", sessionId).select("id").single();
+    if (prevErr) {
+      showToast("Could not prepare the next question. Check the connection and retry.", "error", 7000);
+      return;
+    }
     setQIdx(idx);
     setCountryClueIndex(0);
     setAnswers([]);
@@ -1724,29 +1790,44 @@ function QuizControllerInner() {
     hostPhaseRef.current = "preview";
     setHostPhase("preview");
     setPicSubPhase("image_only");
-    // Display screen stays on holding/waiting visually on the host side, but we
-    // push phase: "waiting" to Supabase so player handsets reset off the
-    // celebration screen back to the Quiz-It idle/logo screen during preview.
-    const supabase = createSupabaseBrowserClient();
     setBlockedTeams([]);
     setScrambledTeams([]);
-    const { error: prevErr } = await supabase.from("sessions").update({ phase: "waiting", timer_started_at: null, fastest_team: null, fastest_song: null, spin_offered: false, spin_nonce: null, spin_target_idx: null, spin_choice: null, hot_seat_status: "idle", hot_seat_team: null, hot_seat_locked_teams: [], hot_seat_answer_started_at: null, blocked_teams: [], scrambled_teams: [] }).eq("id", sessionId);
-    if (prevErr) console.error("SESSION UPDATE FAILED [doPreviewQuestion]:", prevErr);
-    else saveHostPreviewRecovery(window.sessionStorage, { sessionId, roundId: selectedRound.id, questionIndex: idx });
+    saveHostPreviewRecovery(window.sessionStorage, { sessionId, roundId: selectedRound.id, questionIndex: idx });
     if (sessionPin) loadAnswers(sessionPin, idx);
   }
 
   async function doSendQuestion() {
     if (!selectedRound || !sessionId) return;
-    clearHostPreviewRecovery(window.sessionStorage);
-    // Same reasoning as doStartRound: if the host reopened the Controls
-    // drawer between questions (checking the timer, say), close it again
-    // the moment the next question goes live so it never sits open over
-    // the team list while teams are actively answering.
-    setControlsOpen(false);
     const q = selectedRound.questions[qIdx];
-    if (isCountryQuestion(q)) setCountryClueIndex(0);
+    if (!q) return;
     const isHotSeat = selectedRound.round_type === "hot_seat";
+    const isPicture = q.question_type === "picture";
+    const supabase = createSupabaseBrowserClient();
+    const { error: sendErr } = await supabase.from("sessions").update({
+      phase: isHotSeat ? "hot_seat" : "question",
+      current_question: isCountryQuestion(q) ? { ...q, country_clue_index: 0 } : q,
+      current_question_index: qIdx,
+      reveal_correct_teams: null,
+      timer_started_at: null,
+      fastest_team: null,
+      fastest_song: null,
+      fastest_points: null,
+      picture_sub_phase: isPicture ? "image_only" : null,
+      hot_seat_status: isHotSeat ? "open" : "idle",
+      hot_seat_team: null,
+      hot_seat_locked_teams: [],
+      hot_seat_answer_started_at: null,
+      hot_seat_answer_duration: HOT_SEAT_ANSWER_SECONDS,
+      blocked_teams: [],
+      scrambled_teams: [],
+    }).eq("id", sessionId).eq("status", "active").select("id").single();
+    if (sendErr) {
+      showToast("The question did not go live. Check the connection and retry Send Live.", "error", 7000);
+      return;
+    }
+    clearHostPreviewRecovery(window.sessionStorage);
+    setControlsOpen(false);
+    if (isCountryQuestion(q)) setCountryClueIndex(0);
     hostPhaseRef.current = isHotSeat ? "hot_seat" : "question";
     setHostPhase(hostPhaseRef.current);
     if (isHotSeat) {
@@ -1756,33 +1837,8 @@ function QuizControllerInner() {
       setHotSeatAnswerStartedAt(null);
       setTimeLeft(HOT_SEAT_ANSWER_SECONDS);
     }
-    const isPicture = q.question_type === "picture";
-    const supabase = createSupabaseBrowserClient();
     setBlockedTeams([]);
     setScrambledTeams([]);
-    const { error: sendErr } = await supabase.from("sessions").update({
-      phase: isHotSeat ? "hot_seat" : "question",
-      current_question: isCountryQuestion(q) ? { ...q, country_clue_index: 0 } : q,
-      current_question_index: qIdx,
-      timer_started_at: null,
-      fastest_team: null,
-      fastest_song: null,
-      picture_sub_phase: isPicture ? "image_only" : null,
-      hot_seat_status: isHotSeat ? "open" : "idle",
-      hot_seat_team: null,
-      hot_seat_locked_teams: [],
-      hot_seat_answer_started_at: null,
-      hot_seat_answer_duration: HOT_SEAT_ANSWER_SECONDS,
-      blocked_teams: [],
-      scrambled_teams: [],
-    }).eq("id", sessionId);
-    if (sendErr) {
-      console.error("SESSION UPDATE FAILED [doSendQuestion]:", sendErr);
-      if (isCountryQuestion(q)) {
-        hostPhaseRef.current = "preview"; setHostPhase("preview");
-        showToast("The country did not go live. Please retry Send Live.", "error", 7000); return;
-      }
-    }
     // Record actual play-time usage for repeat-prevention - this only fires for
     // questions that came from (or were saved into) the library, i.e. have an id.
     // Older rounds generated before the library existed simply won't have one,
@@ -1817,7 +1873,9 @@ function QuizControllerInner() {
   async function doRevealPictureQuestion() {
     if (!sessionId || !currentQ) return;
     const supabase = createSupabaseBrowserClient();
-    await supabase.from("sessions").update({ picture_sub_phase: "question_visible" }).eq("id", sessionId);
+    const { error } = await supabase.from("sessions").update({ picture_sub_phase: "question_visible" }).eq("id", sessionId).select("id").single();
+    if (error) showToast("Could not publish the picture question. Try again.", "error", 7000);
+    else setPicSubPhase("question_visible");
   }
 
   async function doNextCountryClue() {
@@ -1863,7 +1921,7 @@ function QuizControllerInner() {
     const { error: timerError } = await supabase.from("sessions").update({
       timer_started_at: now,
       timer_duration: dur,
-    }).eq("id", sessionId);
+    }).eq("id", sessionId).select("id").single();
     if (timerError) {
       if (timerRef.current) clearInterval(timerRef.current);
       stopTickAudio();
@@ -1934,59 +1992,40 @@ function QuizControllerInner() {
   }
 
   async function doRevealAnswer() {
-    if (!currentQ || !sessionId || !sessionPin) return;
-    if (revealingRef.current) return;
+    if (!currentQ || !sessionId || !sessionPin || revealingRef.current || hostPhaseRef.current === "answer") return;
     revealingRef.current = true;
-    scoringInProgressRef.current = true;
-    setScoringInProgress(true);
-    setTimeout(() => { revealingRef.current = false; }, 2000);
-    if (timerRef.current) clearInterval(timerRef.current);
-    stopTickAudio();
-    hostPhaseRef.current = "answer";
-    setHostPhase("answer");
-    const supabase = createSupabaseBrowserClient();
-    const { error: revealError } = await supabase.from("sessions").update({ phase: "answer" }).eq("id", sessionId);
-    if (revealError) {
-      hostPhaseRef.current = "question"; setHostPhase("question");
-      scoringInProgressRef.current = false; setScoringInProgress(false); revealingRef.current = false;
-      showToast("Could not close answering. Retry Reveal before scoring.", "error", 7000); return;
-    }
-    // Fetch answers fresh from the DB right before scoring instead of trusting
-    // the `answers` React state, which is fed by a realtime subscription plus a
-    // 2.5s safety-net poll - if the host hits Reveal right after the last team
-    // submits, that state can still be lagging the database by up to ~2.5s,
-    // which silently scored against incomplete/stale data (missed points,
-    // leaderboard reflecting an earlier question's submissions).
-    const { data: freshAnswers, error: freshAnswerError } = await scopedAnswersQuery(sessionPin, qIdx);
-    if (isCountryQuestion(currentQ) && freshAnswerError) {
-      setScoringError("Could not confirm country guesses. Retry scoring to award the correct clue points.");
-      scoringInProgressRef.current = false; setScoringInProgress(false); revealingRef.current = false;
-      return;
-    }
-    const answersToScore = freshAnswers ?? answers;
-    setAnswers(answersToScore);
     try {
-      await autoScore(teams, currentQ, answersToScore);
+      const { error } = await createSupabaseBrowserClient().from("sessions")
+        .update({ phase: "answer", reveal_correct_teams: null }).eq("id", sessionId)
+        .in("phase", ["question", "timer", "hot_seat"]).eq("round_number", roundNumber)
+        .eq("current_question_index", qIdx).select("id").single();
+      if (error) {
+        const { data } = await createSupabaseBrowserClient().from("sessions")
+          .select("id,reveal_correct_teams,fastest_team").eq("id", sessionId)
+          .eq("phase", "answer").eq("round_number", roundNumber).eq("current_question_index", qIdx).maybeSingle();
+        if (!data) {
+          showToast("Could not confirm that answering closed. Check the connection and retry Reveal.", "error", 7000);
+          return;
+        }
+        if (Array.isArray(data.reveal_correct_teams)) {
+          scoredFastestTeamRef.current = data.fastest_team;
+          hostPhaseRef.current = "answer";
+          setHostPhase("answer");
+          return;
+        }
+      }
+      if (timerRef.current) clearInterval(timerRef.current);
+      stopTickAudio();
+      hostPhaseRef.current = "answer";
+      setHostPhase("answer");
+      await confirmQuestionScores(currentQ);
     } finally {
-      scoringInProgressRef.current = false;
-      setScoringInProgress(false);
-    }
-    // Every team that got this question right should hear their own theme
-    // song, not just the single "fastest correct" team the celebration/spin
-    // flow already handles - record the full list here so the Display can
-    // play each one in turn. Multi_tap has no single correct/incorrect
-    // answer_text to compare, so it's excluded (matches autoScore's own
-    // per-question-type handling above).
-    if (currentQ.question_type !== "multi_tap") {
-      const correctTeamNames = answersToScore
-        .filter(a => isAnswerCorrect(a, currentQ))
-        .map(a => a.team_name);
-      await supabase.from("sessions").update({ reveal_correct_teams: correctTeamNames }).eq("id", sessionId);
+      revealingRef.current = false;
     }
   }
 
   async function doCelebrate() {
-    if (!sessionId || !sessionPin) return;
+    if (!sessionId || !sessionPin || revealingRef.current) return;
     if (scoringInProgressRef.current) {
       showToast("Scoring is still being confirmed. Please wait a moment.", "warning", 3500);
       return;
@@ -1995,76 +2034,22 @@ function QuizControllerInner() {
       showToast("Scoring is not confirmed. Retry scoring before celebrating.", "error", 7000);
       return;
     }
-    // "Fastest correct" comes from scoredFastestTeamRef - whoever autoScore
-    // actually ranked #1 and paid the speed bonus to - NOT a fresh re-query
-    // here. A fresh query run at celebrate-time (whenever the host clicks,
-    // which can be seconds after the reveal actually scored) used to be able
-    // to pick up a late-arriving answer that wasn't part of scoring at all,
-    // making the on-screen "FASTEST CORRECT ANSWER" name a DIFFERENT team
-    // than the one who was actually paid the bonus - the exact "fastest
-    // answer played twice for two different teams" report. Reusing the
-    // ref makes the badge/song and the points provably the same
-    // determination, computed once, at the moment scoring happened.
-    let fastestTeamName = scoredFastestTeamRef.current;
-    // Realtime/React timing must never be the final authority for a "nobody
-    // correct" announcement. If the winner ref is unexpectedly empty, read
-    // the submitted rows that were persisted for this round/question and
-    // derive the earliest correct team again. This is a display safety net;
-    // normal scoring still sets the ref in autoScore above.
-    if (!fastestTeamName && currentQ) {
-      const { data: persistedAnswers, error: answerReadError } = await scopedAnswersQuery(sessionPin, qIdx);
-      if (answerReadError) {
-        showToast("Could not verify the correct teams. Please retry Celebrate.", "error", 7000);
-        return;
-      }
-      const latestByTeam = new Map<string, Answer>();
-      for (const answer of persistedAnswers || []) {
-        const key = answer.team_name.trim().toLowerCase();
-        const previous = latestByTeam.get(key);
-        if (!previous || new Date(answer.submitted_at).getTime() > new Date(previous.submitted_at).getTime()) latestByTeam.set(key, answer);
-      }
-      const verifiedCorrect = [...latestByTeam.values()]
-        .filter(answer => isAnswerCorrect(answer, currentQ))
-        .sort((a,b) => new Date(a.submitted_at).getTime() - new Date(b.submitted_at).getTime());
-      fastestTeamName = verifiedCorrect[0]?.team_name || null;
-      scoredFastestTeamRef.current = fastestTeamName;
-      if (verifiedCorrect.length) {
-        const correctNames = verifiedCorrect.map(answer => answer.team_name);
-        await createSupabaseBrowserClient().from("sessions").update({ reveal_correct_teams: correctNames }).eq("id", sessionId);
-      }
+    const { data, error } = await createSupabaseBrowserClient().from("sessions").update({
+      phase: "celebration", spin_offered: false, spin_choice: null,
+    }).eq("id", sessionId).in("phase", ["answer", "celebration"]).not("reveal_correct_teams", "is", null)
+      .eq("round_number", roundNumber).eq("current_question_index", qIdx).select("fastest_team,fastest_song").single();
+    if (error || !data) {
+      showToast("The celebration was not confirmed. Check the connection and retry.", "error", 7000);
+      return;
     }
-    const team = teams.find(t => fastestTeamName && sameTeam(t.team_name, fastestTeamName));
-    const song = team?.victory_song || null;
-    // Exact-key lookup first (the normal path - autoScore keys lastDeltasRef
-    // with the same team_name string used here). Falls back to a
-    // case/whitespace-insensitive match for the safety-net branch above,
-    // where fastestTeamName can come from a raw DB row (persistedAnswers)
-    // instead of the host's canonical teamList entry - a team recorded as
-    // e.g. "Mama " vs "Mama" would otherwise silently miss the exact key and
-    // report 0 points despite genuinely being paid, showing "FASTEST
-    // CORRECT ANSWER" next to "No points this time" on the handset.
-    const fastestPoints = fastestTeamName
-      ? (lastDeltasRef.current[fastestTeamName]
-          ?? Object.entries(lastDeltasRef.current).find(([name]) => sameTeam(name, fastestTeamName))?.[1]
-          ?? 0)
-      : 0;
-    setFastestTeam(fastestTeamName); fastestTeamRef.current = fastestTeamName;
-    setFastestSong(song);
+    setFastestTeam(data.fastest_team); fastestTeamRef.current = data.fastest_team;
+    setFastestSong(data.fastest_song);
     setSpinOffered(false);
     setSpinChoice(null);
     setDecisionMade(false);
-    // Clear any leftover result message from a previous question's spin - without
-    // this, the "<team>: <label> applied — <total> points." banner from the last
-    // spin stayed on screen and reappeared under THIS question's Just
-    // Celebrate/Offer Spin to Win buttons, making a spin's points look like they
-    // landed a question late instead of immediately when the spin resolved.
     setSpinFeedback(null);
     hostPhaseRef.current = "celebration";
     setHostPhase("celebration");
-    const supabase = createSupabaseBrowserClient();
-    const { error: celebErr } = await supabase.from("sessions").update({ phase: "celebration", fastest_team: fastestTeamName, fastest_song: song, fastest_points: fastestPoints, spin_offered: false, spin_choice: null }).eq("id", sessionId);
-    if (celebErr) console.error("SESSION UPDATE FAILED [doCelebrate]:", celebErr);
-    // Victory song now plays only on the display screen to avoid duplicate/echoing audio
   }
 
   async function applySpinResult(winIdx: number, teamName: string, spinNonce: number | undefined, pin: string): Promise<boolean> {
@@ -2205,22 +2190,28 @@ function QuizControllerInner() {
 
   async function doEndRound() {
     if (!sessionId) return;
+    const supabase = createSupabaseBrowserClient();
+    if (selectedRound) {
+      const completedAt = selectedRound.completed_at || new Date().toISOString();
+      const { error } = await supabase.from("session_rounds").update({ completed_at: completedAt })
+        .eq("id", selectedRound.id).select("id").single();
+      if (error) {
+        showToast("Could not mark the round complete. Check the connection and try again.", "error", 7000);
+        return;
+      }
+      setRounds(previous => previous.map(round => round.id === selectedRound.id ? { ...round, completed_at: completedAt } : round));
+    }
+    const { error } = await supabase.from("sessions").update({ phase: "intermission" })
+      .eq("id", sessionId).select("id").single();
+    if (error) {
+      showToast("Could not show the intermission. Check the connection and try again.", "error", 7000);
+      return;
+    }
     stopVictorySong();
     stopTickAudio();
     hostPhaseRef.current = "round_end";
     setHostPhase("round_end");
-    // Unlike round-start, the display screen has NO round-end cue of its own
-    // (checked app/host/display/page.tsx - only "round_start" triggers a
-    // sound on the "intro" status), so this one genuinely needs to stay here
-    // to be heard by the room at all.
     playSound("round-end.mp3");
-    const supabase = createSupabaseBrowserClient();
-    if (selectedRound) {
-      const completedAt = new Date().toISOString();
-      await supabase.from("session_rounds").update({ completed_at: completedAt }).eq("id", selectedRound.id);
-      setRounds(previous => previous.map(round => round.id === selectedRound.id ? { ...round, completed_at: completedAt } : round));
-    }
-    await supabase.from("sessions").update({ phase: "intermission" }).eq("id", sessionId);
     setRoundNumber(prev => prev + 1);
   }
 
@@ -2445,7 +2436,7 @@ function QuizControllerInner() {
       {scoringError && (
         <div role="alert" style={{ position:"fixed", zIndex:1000, top:16, left:"50%", transform:"translateX(-50%)", width:"min(760px,calc(100vw - 32px))", padding:"14px 16px", borderRadius:14, border:"2px solid #FF3B4E", background:"#260713", color:"#fff", boxShadow:"0 16px 50px rgba(0,0,0,.55)", display:"flex", alignItems:"center", gap:14 }}>
           <strong style={{ flex:1 }}>{scoringError}</strong>
-          <Button onClick={retryAutomaticScoring}>Retry scoring</Button>
+          <Button disabled={scoringInProgress} onClick={retryAutomaticScoring}>Retry scoring</Button>
         </div>
       )}
       {pendingAdjustment && (
@@ -2472,7 +2463,7 @@ function QuizControllerInner() {
         const statIsScrambled = scrambledTeams.includes(statsTeam);
         return (
           <div
-            onClick={() => setStatsTeam(null)}
+            onClick={() => { setStatsTeam(null); setHandsetLink(null); }}
             style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(0,0,0,0.6)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}
           >
             {/* Host: "too small - make it bigger" - this was sized like a
@@ -2485,7 +2476,7 @@ function QuizControllerInner() {
                 <TeamBadge name={statsTeam} size={44} avatarUrl={statTeamRow?.photo_approved ? statTeamRow.photo_url : null} style={{ fontSize: 15, flexShrink: 0 }} />
                 <div style={{ fontWeight: 800, fontSize: 25, color: "#fff", flex: 1 }}>{statsTeam}</div>
                 <button onClick={() => renameTeam(statsTeam)} title="Rename team" style={{ background: "transparent", border: "1px solid #2E1A52", borderRadius: 10, color: "#B9A8D9", fontSize: 14, fontWeight: 700, cursor: "pointer", padding: "6px 12px" }}>RENAME</button>
-                <button onClick={() => setStatsTeam(null)} style={{ background: "transparent", border: "none", color: "#6B5A8E", fontSize: 28, cursor: "pointer", padding: 4 }}>×</button>
+                <button onClick={() => { setStatsTeam(null); setHandsetLink(null); }} style={{ background: "transparent", border: "none", color: "#6B5A8E", fontSize: 28, cursor: "pointer", padding: 4 }}>×</button>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 18, flexWrap: "wrap" }}>
                 {statRank !== null && (
@@ -2496,6 +2487,18 @@ function QuizControllerInner() {
                 )}
                 {song && <span style={{ fontSize: 16, color: "rgba(255,255,255,0.5)" }}>♪ {song}</span>}
               </div>
+              {statTeamRow && (
+                <div style={{ marginBottom: 16 }}>
+                  <Button onClick={() => void replaceHandset(statTeamRow)}>Replace handset</Button>
+                  {handsetLink?.team === statsTeam && (
+                    <label style={{ display: "block", marginTop: 8 }}>
+                      Open this private link on the replacement phone only
+                      <input readOnly value={handsetLink.url} onFocus={event => event.currentTarget.select()}
+                        style={{ display: "block", width: "100%", marginTop: 6 }} />
+                    </label>
+                  )}
+                </div>
+              )}
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 18 }}>
                 <div style={{ background: "#0A0118", border: "1px solid #2E1A52", borderRadius: 14, padding: "14px 16px" }}>
                   <div style={{ fontSize: 30, fontWeight: 800, color: "#BE26C1" }}>{statScore?.total_points ?? 0}</div>

@@ -8,20 +8,6 @@ import { BrandMark } from "@/components/BrandMark";
 
 const STORAGE_KEY = "quizit_player_session";
 
-// Host: "I have one quiz in the afternoon... can the platform make the
-// distinction for the instruction changes depending on time of day that
-// the quiz is live?" "Tonight" reads oddly for an afternoon or lunchtime
-// event. Based on the device's own local clock (the player's phone, at
-// the moment they're actually joining) rather than the quiz's scheduled
-// start time - simpler, always matches what the player is experiencing
-// right now, and needs no extra data plumbed through from the session.
-function timeOfDayPhrase(): string {
-  const hour = new Date().getHours();
-  if (hour < 12) return "this morning’s";
-  if (hour < 17) return "this afternoon’s";
-  return "tonight’s";
-}
-
 // The victory song list used to be hardcoded here, with several garbled
 // legacy-filename titles (e.g. "CC American GIrls SQS") and no way to fix a
 // title or add a new track without a code change. It now lives in the
@@ -110,6 +96,38 @@ export function JoinForm() {
   useEffect(() => {
     (async () => {
       try {
+        const fragment = new URLSearchParams(window.location.hash.slice(1));
+        const replacementToken = fragment.get("handset");
+        if (replacementToken !== null) {
+          const replacementPin = fragment.get("pin");
+          const replacementTeam = fragment.get("team");
+          if (!replacementPin || !replacementTeam || !/^\d{4}$/.test(replacementPin)) {
+            setPinError("Ask the host for a new handset link.");
+            return;
+          }
+          const supabase = createSupabaseBrowserClient(replacementToken);
+          const controller = new AbortController();
+          const timeout = window.setTimeout(() => controller.abort(), 8000);
+          const [session, handset] = await Promise.all([
+            supabase.from("player_sessions").select("status").eq("pin", replacementPin).abortSignal(controller.signal).single(),
+            supabase.rpc("player_heartbeat", { p_session_pin: replacementPin, p_team_name: replacementTeam }).abortSignal(controller.signal),
+          ]).finally(() => window.clearTimeout(timeout));
+          if (session.error || handset.error || !["waiting", "active"].includes(session.data?.status)) {
+            setPinError("Could not recover this handset. Reload to retry or ask the host for a new link.");
+            return;
+          }
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+              teamName: replacementTeam, sessionPin: replacementPin, playerToken: replacementToken, savedAt: Date.now(),
+            }));
+            window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+          } catch { /* Keep the link usable on refresh if storage is unavailable. */ }
+          setTeamName(replacementTeam);
+          setSessionPin(replacementPin);
+          setPlayerToken(replacementToken);
+          setDone(true);
+          return;
+        }
         // localStorage, not sessionStorage: live incident - an older phone on
         // mobile Safari couldn't submit Hard Deck/Match Made attempts (both
         // require the private handset token), and the player screen showed
@@ -125,7 +143,7 @@ export function JoinForm() {
         // name-only path (which has no token by design, since it can't verify
         // the person retyping a team name is actually that team).
         const saved = localStorage.getItem(STORAGE_KEY);
-        if (!saved) { setRestoring(false); return; }
+        if (!saved) return;
         const parsed = JSON.parse(saved);
         if (!parsed?.teamName || !parsed?.sessionPin) { setRestoring(false); return; }
         const MAX_SESSION_AGE_MS = 8 * 60 * 60 * 1000; // 8 hours - a quiz night is a bounded event
@@ -166,6 +184,9 @@ export function JoinForm() {
           localStorage.removeItem(STORAGE_KEY);
         }
       } catch {
+        if (new URLSearchParams(window.location.hash.slice(1)).has("handset")) {
+          setPinError("Could not recover this handset. Reload to retry or ask the host for a new link.");
+        }
       } finally {
         setRestoring(false);
       }
@@ -227,7 +248,7 @@ export function JoinForm() {
       // A name-only reconnect deliberately does not inherit the private handset
       // token. It can watch, but cannot answer or spend cards for another team.
       setPlayerToken("");
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ teamName: match.team_name, sessionPin: pin, savedAt: Date.now() })); } catch { /* Keep the joined handset working when storage is blocked. */ }
+      // Watching must not overwrite a saved answering handset.
       setDone(true);
     } catch (error) {
       console.error("RECONNECT FAILED:", error);
@@ -265,7 +286,6 @@ export function JoinForm() {
   }, [photoPreviewUrl]);
 
   function handleSongNext() {
-    if (!selectedSong) { setError("Please pick your victory song!"); return; }
     setError("");
     setStep("photo");
   }
@@ -289,7 +309,7 @@ export function JoinForm() {
         return;
       }
       const { data: existingSongs } = await supabase.from("player_teams").select("victory_song").eq("session_pin", pin);
-      if (existingSongs && existingSongs.some(t => t.victory_song === selectedSong)) {
+      if (selectedSong && existingSongs?.some(t => t.victory_song === selectedSong)) {
         setError("That song was just taken by another team! Please pick a different one.");
         setSelectedSong("");
         setStep("song");
@@ -323,7 +343,7 @@ export function JoinForm() {
       const { token: handsetToken } = await createPlayerToken();
       const { error: dbError } = await createSupabaseBrowserClient(handsetToken).rpc("join_player_team", {
         p_team_name: teamName.trim(),
-        p_victory_song: selectedSong,
+        p_victory_song: selectedSong || null,
         p_session_pin: pin,
         p_photo_url: photoUrl,
         p_player_token: handsetToken,
@@ -335,9 +355,10 @@ export function JoinForm() {
         // is the real guarantee. Send the team back to pick again instead
         // of silently creating a duplicate.
         if (dbError.code === "23505") {
-          setError("That song was just taken by another team! Please pick a different one.");
-          setSelectedSong("");
-          setStep("song");
+          const songCollision = dbError.message.includes("teams_session_song_uidx");
+          setError(songCollision ? "That song was just taken. Pick another or continue without one." : "That team name is already taken. Choose a different name.");
+          if (songCollision) setSelectedSong("");
+          setStep(songCollision ? "song" : "name");
           setLoading(false);
           return;
         }
@@ -438,14 +459,14 @@ export function JoinForm() {
             was removed for exactly this reason. The full brand lockup
             already lives in the page's own footer now - no need for a
             second, smaller QUIZ-IT at the top of the card too. */}
-        <div className="pj-title">Enter {timeOfDayPhrase()} PIN</div>
+        <div className="pj-title">Enter the quiz PIN</div>
         <div className="pj-slots">
           {[0, 1, 2, 3].map(i => (
             <div key={i} className={"pj-slot" + (i < pin.length ? " filled" : i === pin.length && !pinLoading ? " next" : "")}>{pin[i] ?? ""}</div>
           ))}
         </div>
         {pinError
-          ? <div className="pj-err">{pinError}</div>
+          ? <div className="pj-err" role="alert">{pinError}</div>
           : <div className="pj-hint">{pinLoading ? "Checking…" : "It's the big number on the screen."}</div>}
         <div className="pj-pad">
           {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map(k => (
@@ -462,8 +483,9 @@ export function JoinForm() {
   if (step === "name") {
     return (
       <div className="qi-player-join-card qi-player-form-card" style={{ display:"flex", flexDirection:"column", gap:16, width:"100%", maxWidth:440 }}>
-        <label style={{ fontFamily:"'Inter',sans-serif", fontSize:16, letterSpacing:2, color:"rgba(190,38,193,0.9)" }}>Team Name</label>
+        <label htmlFor="quiz-team-name" style={{ fontFamily:"'Inter',sans-serif", fontSize:16, letterSpacing:2, color:"rgba(190,38,193,0.9)" }}>Team Name</label>
         <input
+          id="quiz-team-name"
           value={teamName}
           onChange={e => setTeamName(e.target.value)}
           onKeyDown={e => {
@@ -472,7 +494,7 @@ export function JoinForm() {
           dir="auto"
           placeholder="Enter your team name..."
           autoFocus
-          style={{ padding:"14px 18px", borderRadius:12, background:"rgba(255,255,255,0.1)", color:"#fff", border:"1.5px solid rgba(190,38,193,0.6)", fontSize:22, fontFamily:"'Inter',sans-serif", outline:"none", letterSpacing:1 }}
+          style={{ padding:"14px 18px", borderRadius:12, background:"rgba(255,255,255,0.1)", color:"#fff", border:"1.5px solid rgba(190,38,193,0.6)", fontSize:22, fontFamily:"'Inter',sans-serif", letterSpacing:1 }}
         />
         {error && <p style={{ color:"#FF5555", fontSize:15, fontFamily:"'Inter',sans-serif", letterSpacing:1 }}>{error}</p>}
         <button
@@ -489,7 +511,7 @@ export function JoinForm() {
             onClick={() => { setReconnecting(r => !r); setReconnectError(""); }}
             style={{ background:"none", border:"none", color:"rgba(255,255,255,0.45)", fontSize:13, textDecoration:"underline", cursor:"pointer", fontFamily:"'Inter',sans-serif" }}
           >
-            Already joined? Reconnect instead
+            Already joined? Watch or ask the host to replace your handset
           </button>
         </div>
 
@@ -510,7 +532,7 @@ export function JoinForm() {
               disabled={reconnectLoading}
               style={{ padding:"12px", borderRadius:10, background:"rgba(190,38,193,0.3)", color:"#fff", border:"1px solid #BE26C1", fontSize:14, fontFamily:"'Inter',sans-serif", letterSpacing:2, cursor:"pointer" }}
             >
-              {reconnectLoading ? "Reconnecting..." : "Reconnect"}
+              {reconnectLoading ? "Finding team…" : "Watch this team"}
             </button>
           </div>
         )}
@@ -521,7 +543,7 @@ export function JoinForm() {
   if (step === "song") {
   return (
     <div className="qi-player-join-card qi-player-form-card" style={{ display:"flex", flexDirection:"column", gap:12, width:"100%", maxWidth:520 }}>
-      <div style={{ fontFamily:"'Inter',sans-serif", fontSize:16, letterSpacing:2, color:"rgba(190,38,193,0.9)" }}>Choose Your Victory Song</div>
+      <div style={{ fontFamily:"'Inter',sans-serif", fontSize:16, letterSpacing:2, color:"rgba(190,38,193,0.9)" }}>Choose an optional victory song</div>
       <div style={{ fontFamily:"'Inter',sans-serif", fontSize:14, letterSpacing:1, color:"rgba(255,255,255,0.7)" }}>This plays when you win! Tap to preview.</div>
 
       <input
@@ -568,10 +590,9 @@ export function JoinForm() {
       <button
         type="button"
         onClick={handleSongNext}
-        disabled={!selectedSong}
-        style={{ padding:"14px", borderRadius:12, background: selectedSong ? "#BE26C1" : "#1a1a2e", color: selectedSong ? "#fff" : "rgba(255,255,255,0.3)", border:"none", fontSize:15, fontFamily:"'Inter',sans-serif", letterSpacing:3, cursor: selectedSong ? "pointer" : "default", boxShadow: selectedSong ? "0 2px 12px rgba(0,0,0,0.3)" : "none", transition:"all 0.2s" }}
+        style={{ padding: "14px", borderRadius: 12, background: "#BE26C1", color: "#fff", border: "none", fontSize: 15, cursor: "pointer" }}
       >
-        Next
+        {selectedSong ? "Next" : "Continue without a song"}
       </button>
     </div>
   );

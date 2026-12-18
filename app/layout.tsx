@@ -35,8 +35,6 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
   // Without this, iOS Safari's env(safe-area-inset-*) variables report as 0
   // even on notched/home-indicator devices, since the page is telling the
   // browser it doesn't want to draw under those areas in the first place -

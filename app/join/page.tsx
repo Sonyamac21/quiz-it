@@ -1,4 +1,3 @@
-import { InstallAppPrompt } from "@/components/InstallAppPrompt";
 import { BrandLockup } from "@/components/ui/quiz-it-ui";
 import { JoinForm } from "./join-form";
 
@@ -28,7 +27,6 @@ export default function JoinPage() {
     <div className="qi-app-shell qi-player-experience flex flex-col" style={{ height: "100dvh", overflow: "hidden" }}>
       <main className="qi-player-join-main flex flex-1 flex-col items-center justify-center px-4 py-6" style={{ overflowY: "auto", minHeight: 0 }}>
         <JoinForm />
-        <InstallAppPrompt label="your team" />
       </main>
       {/* Host: "the bottom bar with the branding is too deep again." Using
           the same compact scale BrandLockup already offers elsewhere

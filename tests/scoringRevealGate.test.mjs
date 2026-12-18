@@ -36,3 +36,11 @@ test("host timer and handsets share one persisted wall-clock deadline", () => {
   const timeoutRead = host.indexOf('.select("block_pending, block_team")', timerWrite);
   assert.ok(timerWrite >= 0 && timeoutRead > timerWrite, "timer must publish before the Time-Out lookup");
 });
+
+test("failed scoring reads cannot fall back to cached input or clear the persisted gate", () => {
+  const confirm = host.slice(host.indexOf("async function confirmQuestionScores"), host.indexOf("async function adjustScore"));
+  assert.match(confirm, /if \(answerResult.error \|\| teamResult.error \|\| cardResult.error\)[\s\S]*setScoringError[\s\S]*return;[\s\S]*await autoScore\(freshTeams, question, freshAnswers, cardResult.data\)/);
+  assert.doesNotMatch(confirm, /\?\? answers/);
+  assert.match(host, /restoredPhase === "answer" && !Array.isArray\(data.reveal_correct_teams\)/);
+  assert.match(host, /\.not\("reveal_correct_teams", "is", null\)/);
+});

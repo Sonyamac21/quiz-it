@@ -133,7 +133,7 @@ export function VideoUploader({ currentUrl, onUploaded }: Props) {
 
       {pendingFile && (
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <span style={{ fontSize: 12, fontWeight: 700, color: uploading ? "#FFC533" : "#2EE06E" }}>{uploading ? "Saving…" : "✓ Saved"}</span>
+          <span style={{ fontSize: 12, fontWeight: 700, color: uploading ? "#FFC533" : error ? "#ef4444" : "#2EE06E" }}>{uploading ? "Saving…" : error ? "Not saved" : "✓ Saved"}</span>
         </div>
       )}
 
